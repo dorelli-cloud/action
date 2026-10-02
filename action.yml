@@ -18,7 +18,7 @@ branding:
 #              sveltekit). Zet 'plan' om de detectie te overrulen.
 #
 # Het image wordt nooit op onze server gebouwd — dat is de reden dat dit via
-# GitHub loopt. Zie https://dorelli.cloud/deployen.
+# GitHub loopt. Zie https://dorelli.cloud/deploy.
 
 inputs:
   directory:
@@ -204,8 +204,15 @@ runs:
         SERVER=$(node -p 'try{require(process.env.RUNNER_TEMP+"/reserve-res.json").registry.server}catch{""}')
         REPO=$(node -p 'try{require(process.env.RUNNER_TEMP+"/reserve-res.json").registry.repository}catch{""}')
         if [ -z "$REPO" ]; then
-          # Bestaande site: repository en server opvragen.
-          curl -sS "$API/api/deploy/$SITE_ID" -H "authorization: Bearer $DEPLOY_TOKEN" -o "$RUNNER_TEMP/site.json"
+          # Bestaande site: repository en server opvragen. Past het token niet
+          # (bijvoorbeeld na vernieuwen in het portaal), dan stoppen we hier met
+          # de melding van de API, niet pas na de hele docker build.
+          CODE=$(curl -sS "$API/api/deploy/$SITE_ID" -H "authorization: Bearer $DEPLOY_TOKEN" -o "$RUNNER_TEMP/site.json" -w "%{http_code}")
+          if [ "$CODE" != "200" ]; then
+            BERICHT=$(node -e 'try{const j=require(process.env.RUNNER_TEMP+"/site.json");console.log((j.error||"")+": "+(j.message||""))}catch(e){console.log("onbekende fout")}')
+            echo "::error::Site opvragen mislukt (HTTP $CODE): $BERICHT"
+            exit 1
+          fi
           SLUGNU=$(node -p 'require(process.env.RUNNER_TEMP+"/site.json").slug')
           SERVER=$(node -p 'const u=require(process.env.RUNNER_TEMP+"/site.json").registry_server; u || "acrmilfcationweu.azurecr.io"')
           REPO="$SERVER/$SLUGNU"
