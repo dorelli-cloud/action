@@ -239,7 +239,10 @@ runs:
           echo "Geen Dockerfile gevonden; standaard Node-Dockerfile gebruikt (npm ci, npm run build, npm start)."
         fi
 
-        TAG="$REPO:${GITHUB_SHA:0:12}"
+        # Exported: the node script below reads it from the environment. Without
+        # the export the request carried no image and the API answered
+        # "no image sent (App plan)" on every first publication of an app.
+        export TAG="$REPO:${GITHUB_SHA:0:12}"
         echo "$REG_PASS" | docker login "$SERVER" -u "$REG_USER" --password-stdin
         docker build -t "$TAG" "$DIR"
         docker push "$TAG"
@@ -252,6 +255,38 @@ runs:
         echo "deploy_token=$DEPLOY_TOKEN" >> "$GITHUB_OUTPUT"
         echo "reg_user=$REG_USER" >> "$GITHUB_OUTPUT"
         echo "image=$TAG" >> "$GITHUB_OUTPUT"
+
+        # First publication: the deploy token and the registry password exist
+        # only in this run (the mail carries the management link, not these).
+        # They go into a file that the step below uploads as an artifact of
+        # the run, for the owner to put into the repository secrets.
+        if grep -q '"deploy_token"' "$RUNNER_TEMP/reserve-res.json" 2>/dev/null; then
+          mkdir -p "$RUNNER_TEMP/eerste-publicatie"
+          node -e '
+            const fs = require("fs");
+            const r = require(process.env.RUNNER_TEMP + "/reserve-res.json");
+            const uit = {
+              DORELLI_SITE_ID: String(r.site_id),
+              DORELLI_DEPLOY_TOKEN: r.deploy_token,
+              DORELLI_REGISTRY_USER: r.registry.gebruiker,
+              DORELLI_REGISTRY_PASSWORD: r.registry.wachtwoord,
+            };
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/eerste-publicatie/dorelli-secrets.json", JSON.stringify(uit, null, 2) + "\n");
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/eerste-publicatie/README.txt",
+              "Set these four values as repository secrets (Settings > Secrets and variables > Actions), " +
+              "then delete this artifact. Every next push updates the same site.\n");
+          '
+          echo "secrets_dir=$RUNNER_TEMP/eerste-publicatie" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Sleutels van de eerste publicatie als artefact
+      if: steps.app.outputs.secrets_dir != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: dorelli-secrets
+        path: ${{ steps.app.outputs.secrets_dir }}
+        retention-days: 1
+        if-no-files-found: error
 
     - name: Publiceren
       id: deploy
@@ -300,10 +335,10 @@ runs:
           if (j.deploy_token || process.env.NIEUW_APP === "1") {
             sum += "Eerste publicatie. Zet deze waarden als repository secrets, dan werkt de volgende push dezelfde site bij:\n\n"
                  + "- `DORELLI_SITE_ID`: `" + (j.site_id || process.env.SITE_ID) + "`\n"
-                 + "- `DORELLI_DEPLOY_TOKEN`: staat in de mail die we zojuist stuurden\n";
+                 + "- `DORELLI_DEPLOY_TOKEN`: " + (plan === "app" ? "staat in het artefact `dorelli-secrets` van deze run (één dag bewaard); zet het als secret en verwijder het artefact" : "`" + j.deploy_token + "` (alleen deze keer zichtbaar)") + "\n";
             if (plan === "app") {
               sum += "- `DORELLI_REGISTRY_USER`: `" + process.env.REG_USER + "`\n"
-                   + "- `DORELLI_REGISTRY_PASSWORD`: staat in dezelfde mail (registry-wachtwoord)\n";
+                   + "- `DORELLI_REGISTRY_PASSWORD`: staat in hetzelfde artefact\n";
             }
             sum += "\n";
           }
