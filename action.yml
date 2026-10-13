@@ -19,6 +19,15 @@ branding:
 #
 # Het image wordt nooit op onze server gebouwd — dat is de reden dat dit via
 # GitHub loopt. Zie https://dorelli.cloud/deploy.
+#
+# Zonder deploy-token: geef de job `permissions: id-token: write`. De Action
+# vraagt dan een id-token van GitHub Actions (OIDC) voor het API-adres en
+# publiceert daarmee. Bij de eerste publicatie bindt het platform de site aan
+# deze repository; daarna werkt elke run uit deze repository zonder secret.
+# Heb je al een deploy-token, dan stuurt de Action het id-token één keer mee
+# en is de site daarna ook gebonden; het secret kan dan weg. De
+# registry-gegevens van een App blijven nodig: die zijn voor docker push,
+# niet voor onze API.
 
 inputs:
   directory:
@@ -39,8 +48,12 @@ inputs:
     description: "Site-id van een bestaande site (voor bijwerken)."
     required: false
   deploy-token:
-    description: "Deploy-token van een bestaande site. Zet dit in de repository secrets."
+    description: "Deploy-token van een bestaande site. Zet dit in de repository secrets. Niet nodig als de job 'permissions: id-token: write' heeft en de site aan deze repository gebonden is."
     required: false
+  bind-github:
+    description: "Bij een bestaande site met deploy-token: 'true' stuurt het id-token van deze run mee, zodat het platform de site aan deze repository bindt en het deploy-token daarna niet meer nodig is. Standaard niet: dan verandert er niets aan de site."
+    required: false
+    default: "false"
   registry-user:
     description: "App: gebruikersnaam van je registry-token (uit de eerste publicatie). Repository secret."
     required: false
@@ -70,6 +83,53 @@ outputs:
 runs:
   using: "composite"
   steps:
+    - name: Identiteit van deze run
+      id: oidc
+      shell: bash
+      env:
+        API: ${{ inputs.api }}
+      run: |
+        set -euo pipefail
+        # Het id-token van GitHub Actions (OIDC) voor onze API, met de host van
+        # het API-adres als audience. Alleen als de job `permissions:
+        # id-token: write` heeft; anders staan de twee variabelen er niet en
+        # blijft het bestand leeg. Elke stap haalt een vers token, want het
+        # leeft maar een paar minuten en een docker build duurt soms langer.
+        # Het token staat in een bestand en niet in een output: zo komt het
+        # nergens in een log, en de mask vangt de rest.
+        AUD=$(node -p 'new URL(process.env.API).host')
+        echo "DORELLI_AUD=$AUD" >> "$GITHUB_ENV"
+        cat > "$RUNNER_TEMP/id-token.sh" <<'EOF'
+        haal_id_token() {
+          : > "$RUNNER_TEMP/id-token.txt"
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then return 0; fi
+          curl -sS -H "authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$DORELLI_AUD" -o "$RUNNER_TEMP/id-token.json" || true
+          node -e '
+            const fs = require("fs");
+            let waarde = "";
+            try { waarde = String(JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/id-token.json", "utf8")).value || ""); } catch {}
+            fs.writeFileSync(process.env.RUNNER_TEMP + "/id-token.txt", waarde);
+          '
+          local t
+          t=$(cat "$RUNNER_TEMP/id-token.txt")
+          if [ -n "$t" ]; then echo "::add-mask::$t"; fi
+          return 0
+        }
+        # Een 503 van de API is een storing aan hun kant (bijvoorbeeld de sleutels
+        # van GitHub die even niet op te halen zijn): één keer na een minuut opnieuw.
+        nog_eens_na_503() {
+          echo "De API gaf 503 (tijdelijke storing); over een minuut nog één keer."
+          sleep 60
+        }
+        EOF
+        if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          echo "oidc=1" >> "$GITHUB_OUTPUT"
+          echo "Identiteit: id-token van GitHub Actions voor $AUD (permissions: id-token: write)."
+        else
+          echo "oidc=0" >> "$GITHUB_OUTPUT"
+          echo "Identiteit: geen id-token (de job heeft geen permissions: id-token: write); een bestaande site vraagt dan een deploy-token."
+        fi
+
     - name: Bundel bepalen
       id: plan
       shell: bash
@@ -161,6 +221,7 @@ runs:
         API: ${{ inputs.api }}
       run: |
         set -euo pipefail
+        source "$RUNNER_TEMP/id-token.sh"
 
         if [ ! -f "$DIR/package.json" ]; then
           echo "::error::Geen package.json in '$DIR'. Een app heeft er een nodig."
@@ -169,20 +230,28 @@ runs:
 
         # Eerste publicatie: eerst een site en een registry-token vragen; het
         # image komt daarna met een PUT. Het token komt maar één keer terug —
-        # de samenvatting zegt welke secrets je moet zetten.
+        # de samenvatting zegt welke secrets je moet zetten. Met een id-token
+        # erbij bindt het platform de site meteen aan deze repository.
         if [ -z "$SITE_ID" ]; then
           if [ -z "$EMAIL" ]; then
             echo "::error::Eerste publicatie heeft een e-mailadres nodig (input 'email')."
             exit 1
           fi
-          node -e '
+          haal_id_token
+          ID_TOKEN=$(cat "$RUNNER_TEMP/id-token.txt") node -e '
             const fs = require("fs");
             const body = { plan: "app", email: process.env.EMAIL, source: "action", port: Number(process.env.PORT) };
             if (process.env.SLUG) body.slug = process.env.SLUG;
+            if (process.env.ID_TOKEN) body.github_token = process.env.ID_TOKEN;
             fs.writeFileSync(process.env.RUNNER_TEMP + "/reserve.json", JSON.stringify(body));
           '
           CODE=$(curl -sS -X POST "$API/api/deploy" -H "content-type: application/json" \
             --data @"$RUNNER_TEMP/reserve.json" -o "$RUNNER_TEMP/reserve-res.json" -w "%{http_code}")
+          if [ "$CODE" = "503" ]; then
+            nog_eens_na_503
+            CODE=$(curl -sS -X POST "$API/api/deploy" -H "content-type: application/json" \
+              --data @"$RUNNER_TEMP/reserve.json" -o "$RUNNER_TEMP/reserve-res.json" -w "%{http_code}")
+          fi
           if [ "$CODE" != "201" ]; then
             BERICHT=$(node -e 'try{const j=require(process.env.RUNNER_TEMP+"/reserve-res.json");console.log((j.error||"")+": "+(j.message||""))}catch(e){console.log("onbekende fout")}')
             echo "::error::Site aanmaken mislukt (HTTP $CODE) — $BERICHT"
@@ -195,9 +264,17 @@ runs:
           echo "::add-mask::$DEPLOY_TOKEN"
           echo "::add-mask::$REG_PASS"
           echo "nieuw=1" >> "$GITHUB_OUTPUT"
+          echo "gebonden=$(node -p 'require(process.env.RUNNER_TEMP+"/reserve-res.json").github_repo || ""')" >> "$GITHUB_OUTPUT"
         fi
-        if [ -z "$DEPLOY_TOKEN" ] || [ -z "$REG_USER" ] || [ -z "$REG_PASS" ]; then
-          echo "::error::Voor een bestaande app zijn deploy-token, registry-user en registry-password nodig (repository secrets uit de eerste publicatie)."
+        # Het bewijs voor onze API: het deploy-token, of anders het id-token
+        # van deze run (de site moet dan aan deze repository gebonden zijn).
+        BEARER="$DEPLOY_TOKEN"
+        if [ -z "$BEARER" ]; then
+          haal_id_token
+          BEARER=$(cat "$RUNNER_TEMP/id-token.txt")
+        fi
+        if [ -z "$BEARER" ] || [ -z "$REG_USER" ] || [ -z "$REG_PASS" ]; then
+          echo "::error::Voor een bestaande app zijn registry-user en registry-password nodig (repository secrets uit de eerste publicatie), en een deploy-token of 'permissions: id-token: write' op een site die aan deze repository gebonden is."
           exit 1
         fi
 
@@ -205,12 +282,20 @@ runs:
         REPO=$(node -p 'try{require(process.env.RUNNER_TEMP+"/reserve-res.json").registry.repository}catch{""}')
         if [ -z "$REPO" ]; then
           # Bestaande site: repository en server opvragen. Past het token niet
-          # (bijvoorbeeld na vernieuwen in het portaal), dan stoppen we hier met
-          # de melding van de API, niet pas na de hele docker build.
-          CODE=$(curl -sS "$API/api/deploy/$SITE_ID" -H "authorization: Bearer $DEPLOY_TOKEN" -o "$RUNNER_TEMP/site.json" -w "%{http_code}")
+          # (bijvoorbeeld na vernieuwen in het portaal, of een id-token op een
+          # site die niet aan deze repository gebonden is), dan stoppen we hier
+          # met de melding van de API, niet pas na de hele docker build.
+          CODE=$(curl -sS "$API/api/deploy/$SITE_ID" -H "authorization: Bearer $BEARER" -o "$RUNNER_TEMP/site.json" -w "%{http_code}")
+          if [ "$CODE" = "503" ]; then
+            nog_eens_na_503
+            CODE=$(curl -sS "$API/api/deploy/$SITE_ID" -H "authorization: Bearer $BEARER" -o "$RUNNER_TEMP/site.json" -w "%{http_code}")
+          fi
           if [ "$CODE" != "200" ]; then
             BERICHT=$(node -e 'try{const j=require(process.env.RUNNER_TEMP+"/site.json");console.log((j.error||"")+": "+(j.message||""))}catch(e){console.log("onbekende fout")}')
             echo "::error::Site opvragen mislukt (HTTP $CODE): $BERICHT"
+            if [ -z "$DEPLOY_TOKEN" ]; then
+              echo "::error::Deze run publiceert met een id-token. Dat werkt alleen op een site die aan deze repository gebonden is: publiceer één keer met het deploy-token én 'permissions: id-token: write', dan zet het platform de binding."
+            fi
             exit 1
           fi
           SLUGNU=$(node -p 'require(process.env.RUNNER_TEMP+"/site.json").slug')
@@ -273,8 +358,12 @@ runs:
             };
             fs.writeFileSync(process.env.RUNNER_TEMP + "/eerste-publicatie/dorelli-secrets.json", JSON.stringify(uit, null, 2) + "\n");
             fs.writeFileSync(process.env.RUNNER_TEMP + "/eerste-publicatie/README.txt",
-              "Set these four values as repository secrets (Settings > Secrets and variables > Actions), " +
-              "then delete this artifact. Every next push updates the same site.\n");
+              "Set these values as repository secrets (Settings > Secrets and variables > Actions), " +
+              "then delete this artifact. Every next push updates the same site.\n" +
+              (r.github_repo
+                ? "This site is bound to the repository " + r.github_repo + ": with permissions: id-token: write on the job, " +
+                  "DORELLI_DEPLOY_TOKEN is not needed. DORELLI_SITE_ID is not a secret; it can be a plain input.\n"
+                : ""));
           '
           echo "secrets_dir=$RUNNER_TEMP/eerste-publicatie" >> "$GITHUB_OUTPUT"
         fi
@@ -295,52 +384,100 @@ runs:
         PLAN: ${{ steps.plan.outputs.plan }}
         SITE_ID: ${{ inputs.site-id || steps.app.outputs.site_id }}
         DEPLOY_TOKEN: ${{ inputs.deploy-token || steps.app.outputs.deploy_token }}
+        BIND: ${{ inputs.bind-github }}
         NIEUW_APP: ${{ steps.app.outputs.nieuw }}
+        GEBONDEN_APP: ${{ steps.app.outputs.gebonden }}
         REG_USER: ${{ steps.app.outputs.reg_user }}
         API: ${{ inputs.api }}
       run: |
         set -euo pipefail
+        source "$RUNNER_TEMP/id-token.sh"
+        haal_id_token
+        ID_TOKEN=$(cat "$RUNNER_TEMP/id-token.txt")
+        # Een id-token in de body bindt de site aan deze repository: bij de
+        # eerste publicatie altijd, en bij een PUT met het deploy-token alleen
+        # als de klant daarom vraagt (bind-github: true). Zonder die vraag
+        # verandert een PUT met deploy-token niets aan de site.
+        met_binding() {
+          ID_TOKEN="$ID_TOKEN" node -e '
+            const fs = require("fs");
+            const p = process.env.RUNNER_TEMP + "/body.json";
+            const body = JSON.parse(fs.readFileSync(p, "utf8"));
+            body.github_token = process.env.ID_TOKEN;
+            fs.writeFileSync(p, JSON.stringify(body));
+          '
+        }
+        MET_OIDC=0
+        # Eén aanroep, en bij een 503 na een minuut dezelfde nog eens.
+        publiceer() {
+          CODE=$(curl -sS "$@" -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
+          if [ "$CODE" = "503" ]; then
+            nog_eens_na_503
+            CODE=$(curl -sS "$@" -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
+          fi
+        }
         if [ -n "$SITE_ID" ]; then
-          if [ -z "$DEPLOY_TOKEN" ]; then
-            echo "::error::site-id opgegeven maar geen deploy-token. Zet het token in de repository secrets."
+          BEARER="$DEPLOY_TOKEN"
+          if [ -z "$BEARER" ]; then
+            BEARER="$ID_TOKEN"
+            MET_OIDC=1
+          elif [ -n "$ID_TOKEN" ] && [ "$BIND" = "true" ]; then
+            met_binding
+          fi
+          if [ -z "$BEARER" ]; then
+            echo "::error::site-id opgegeven maar geen deploy-token en geen id-token. Zet het token in de repository secrets, of geef de job 'permissions: id-token: write' (de site moet dan aan deze repository gebonden zijn)."
             exit 1
           fi
           echo "Site bijwerken (id $SITE_ID)…"
-          CODE=$(curl -sS -X PUT "$API/api/deploy/$SITE_ID" \
+          publiceer -X PUT "$API/api/deploy/$SITE_ID" \
             -H "content-type: application/json" \
-            -H "authorization: Bearer $DEPLOY_TOKEN" \
-            --data @"$RUNNER_TEMP/body.json" \
-            -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
+            -H "authorization: Bearer $BEARER" \
+            --data @"$RUNNER_TEMP/body.json"
         else
+          if [ -n "$ID_TOKEN" ]; then met_binding; fi
           echo "Nieuwe site publiceren…"
-          CODE=$(curl -sS -X POST "$API/api/deploy" \
+          publiceer -X POST "$API/api/deploy" \
             -H "content-type: application/json" \
-            --data @"$RUNNER_TEMP/body.json" \
-            -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
+            --data @"$RUNNER_TEMP/body.json"
         fi
 
         if [ "$CODE" != "200" ] && [ "$CODE" != "201" ]; then
           BERICHT=$(node -e 'try{const j=require(process.env.RUNNER_TEMP+"/res.json");console.log((j.error||"")+": "+(j.message||""))}catch(e){console.log("onbekende fout")}')
           echo "::error::Publiceren mislukt (HTTP $CODE) — $BERICHT"
+          if [ "$MET_OIDC" = "1" ]; then
+            echo "::error::Deze run publiceert met een id-token. Dat werkt alleen op een site die aan deze repository gebonden is: publiceer één keer met het deploy-token én 'permissions: id-token: write', dan zet het platform de binding."
+          fi
           exit 1
         fi
 
-        node -e '
+        MET_OIDC="$MET_OIDC" HEEFT_ID_TOKEN="$([ -n "$ID_TOKEN" ] && echo 1 || echo 0)" GEVRAAGD="$BIND" node -e '
           const fs = require("fs");
           const j = require(process.env.RUNNER_TEMP + "/res.json");
           const plan = process.env.PLAN;
+          const gebonden = j.github_repo || process.env.GEBONDEN_APP || "";
           fs.appendFileSync(process.env.GITHUB_OUTPUT, "url=" + j.url + "\nsite_id=" + (j.site_id || process.env.SITE_ID) + "\nplan=" + plan + "\n");
           let sum = "### " + (plan === "app" ? "App wordt gestart" : "Site staat online") + "\n\n" + j.url + "\n\n";
           if (plan === "app") sum += "De container start binnen een paar minuten; de eerste keer duurt langer. Status en logs: de beheerlink in je mail.\n\n";
+          if (process.env.MET_OIDC === "1") sum += "Gepubliceerd met de identiteit van deze run (id-token van GitHub Actions), zonder deploy-token.\n\n";
           if (j.deploy_token || process.env.NIEUW_APP === "1") {
             sum += "Eerste publicatie. Zet deze waarden als repository secrets, dan werkt de volgende push dezelfde site bij:\n\n"
-                 + "- `DORELLI_SITE_ID`: `" + (j.site_id || process.env.SITE_ID) + "`\n"
-                 + "- `DORELLI_DEPLOY_TOKEN`: " + (plan === "app" ? "staat in het artefact `dorelli-secrets` van deze run (één dag bewaard); zet het als secret en verwijder het artefact" : "`" + j.deploy_token + "` (alleen deze keer zichtbaar)") + "\n";
+                 + "- `DORELLI_SITE_ID`: `" + (j.site_id || process.env.SITE_ID) + "`" + (gebonden ? " (geen secret; mag ook als gewone input)" : "") + "\n";
+            if (gebonden) {
+              sum += "- `DORELLI_DEPLOY_TOKEN`: niet nodig. Deze site is gebonden aan de repository `" + gebonden + "`; met `permissions: id-token: write` in je job publiceert elke volgende run met zijn eigen identiteit."
+                   + (plan === "app" ? " Het token staat voor de zekerheid in het artefact `dorelli-secrets` van deze run (één dag bewaard)." : " Het token uit deze run: `" + j.deploy_token + "` (alleen deze keer zichtbaar), voor als je het ooit buiten GitHub nodig hebt.") + "\n";
+            } else {
+              sum += "- `DORELLI_DEPLOY_TOKEN`: " + (plan === "app" ? "staat in het artefact `dorelli-secrets` van deze run (één dag bewaard); zet het als secret en verwijder het artefact" : "`" + j.deploy_token + "` (alleen deze keer zichtbaar)") + "\n"
+                   + "  Liever geen secret? Geef de job `permissions: id-token: write`: de volgende run met het token bindt de site aan deze repository, en daarna is het token niet meer nodig.\n";
+            }
             if (plan === "app") {
               sum += "- `DORELLI_REGISTRY_USER`: `" + process.env.REG_USER + "`\n"
                    + "- `DORELLI_REGISTRY_PASSWORD`: staat in hetzelfde artefact\n";
             }
             sum += "\n";
+          } else if (process.env.HEEFT_ID_TOKEN === "1" && process.env.MET_OIDC !== "1" && process.env.GEVRAAGD === "true") {
+            sum += j.github_binding_skipped
+              ? "De binding aan deze repository is dit keer overgeslagen: " + j.github_binding_skipped + "\n\n"
+              : "Deze run stuurde zijn id-token mee (bind-github: true): de site is nu gebonden aan deze repository. Het secret `DORELLI_DEPLOY_TOKEN` kan weg; houd `permissions: id-token: write` in je job.\n\n";
           }
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, sum);
           console.log("Online: " + j.url);

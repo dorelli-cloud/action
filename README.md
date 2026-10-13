@@ -5,12 +5,44 @@ vanuit GitHub Actions. Eén stap in je workflow; de site staat binnen een
 minuut op `<naam>.dorelli.cloud`, in Nederland.
 
 ```yaml
-- uses: dorelli-cloud/action@v1
-  with:
-    directory: dist
-    email: jij@voorbeeld.nl        # alleen bij de eerste publicatie
-    deploy-token: ${{ secrets.DORELLI_DEPLOY_TOKEN }}   # daarna
+permissions:
+  contents: read
+  id-token: write                  # de run bewijst zelf uit welke repository hij komt
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: dorelli-cloud/action@v1
+    with:
+      directory: dist
+      email: jij@voorbeeld.nl      # alleen bij de eerste publicatie
+      site-id: ${{ vars.DORELLI_SITE_ID }}   # daarna; geen secret
 ```
+
+## Zonder deploy-token
+
+Met `permissions: id-token: write` vraagt de Action een id-token van GitHub
+Actions (OpenID Connect) en publiceert daarmee. De eerste publicatie bindt
+de site aan je repository; elke volgende run uit die repository werkt de
+site bij zonder secret. Er is dus niets te bewaren en niets te vernieuwen.
+
+Heb je al een site met een deploy-token? Zet `id-token: write` erbij en
+`bind-github: true` in de stap, en laat één run met het token draaien: de
+Action stuurt het id-token mee en het platform bindt de site. Daarna kan het
+secret weg, en `bind-github` ook. Zonder `bind-github: true` verandert een
+run met deploy-token niets aan de site, en zonder `id-token: write` blijft
+het deploy-token gewoon werken (`deploy-token: ${{ secrets.DORELLI_DEPLOY_TOKEN }}`).
+Zijn de sleutels van GitHub even niet op te halen terwijl je bindt, dan
+publiceert de run gewoon en zegt de samenvatting dat de binding is
+overgeslagen; de volgende run probeert het opnieuw.
+
+Houd de workflow op `on: push` naar `main` en vermijd `pull_request_target`:
+het platform vertrouwt elke run uit je repository (de tak en de aanleiding
+controleert het niet), dus een workflow die ook draait voor pull requests van
+vreemden laat hen je site publiceren. Runs die beginnen met
+`pull_request_target`, `issues`, `issue_comment`, `discussion` of
+`discussion_comment` weigert het platform sowieso. Vernieuw je het
+deploy-token in je portaal, dan gaat de binding mee weg; de volgende run met
+het nieuwe token en `bind-github: true` bindt opnieuw.
 
 ## Wat het doet
 
@@ -18,6 +50,8 @@ minuut op `<naam>.dorelli.cloud`, in Nederland.
 - **app**: een Node-app (Next, Express, Fastify, Hono, Koa, Nuxt, Remix,
   SvelteKit) wordt op de runner als container gebouwd, naar je eigen
   repository in onze registry gepusht en gestart met een eigen database.
+  De registry-gegevens uit de eerste publicatie blijven nodig als secrets:
+  die zijn voor `docker push`, niet voor onze API.
 - `plan: auto` kijkt naar `package.json`; zet `plan: website` of `plan: app`
   om dat te overrulen.
 
@@ -34,12 +68,15 @@ GitHub loopt. Geen PHP, geen Python. Prijzen en grenzen staan op
 | `plan` | `website`, `app` of `auto` |
 | `email` | e-mailadres voor de beheerlink, alleen bij de eerste publicatie |
 | `slug` | gewenst subdomein |
-| `site-id`, `deploy-token` | een bestaande site bijwerken; zet het token in de repository secrets |
-| `registry-user`, `registry-token` | app: de registry-toegang uit de eerste publicatie, als secrets |
+| `site-id` | een bestaande site bijwerken; geen secret |
+| `deploy-token` | alleen nodig zonder `permissions: id-token: write`; zet het in de repository secrets |
+| `bind-github` | `true` bindt een bestaande site met deploy-token aan deze repository (één run volstaat); standaard `false` |
+| `registry-user`, `registry-password` | app: de registry-toegang uit de eerste publicatie, als secrets |
+| `port` | app: de poort waarop je app luistert (standaard 3000) |
 
 ## Uitvoer
 
-`url` (het adres van de site) en `site-id`.
+`url` (het adres van de site), `site-id` en `plan`.
 
 De bron van deze Action is `.github/actions/dorelli-deploy/` in het platform
 van Dorelli Cloud; deze repository is de spiegel die `uses:` ophaalt.
