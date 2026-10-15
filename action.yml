@@ -293,13 +293,26 @@ runs:
           if [ "$CODE" != "200" ]; then
             BERICHT=$(node -e 'try{const j=require(process.env.RUNNER_TEMP+"/site.json");console.log((j.error||"")+": "+(j.message||""))}catch(e){console.log("onbekende fout")}')
             echo "::error::Site opvragen mislukt (HTTP $CODE): $BERICHT"
-            if [ -z "$DEPLOY_TOKEN" ]; then
+            # De hint over de binding alleen bij de 401 die een id-token krijgt dat niet
+            # op de site past (lib/deploy-toegang.ts, geenToegang); niet bij een storing.
+            if [ -z "$DEPLOY_TOKEN" ] && [ "$CODE" = "401" ]; then
               echo "::error::Deze run publiceert met een id-token. Dat werkt alleen op een site die aan deze repository gebonden is: publiceer één keer met het deploy-token én 'permissions: id-token: write', dan zet het platform de binding."
+            elif [ "$CODE" = "000" ] || [ "${CODE:0:1}" = "5" ]; then
+              # Een storing van het platform (geen antwoord, 5xx, of 524 van Cloudflare
+              # als de aanvraag langer dan 100 seconden liep), geen weigering van de site.
+              # Geen automatische herhaling: bij een 524 kan de publicatie nog lopen.
+              echo "::error::Het platform was even niet bereikbaar (HTTP $CODE); dit is geen weigering van deze site of van het token. Draai de run over een paar minuten opnieuw. Bij HTTP 524 kan de publicatie toch zijn doorgegaan: kijk eerst of de site al bijgewerkt is."
             fi
             exit 1
           fi
           SLUGNU=$(node -p 'require(process.env.RUNNER_TEMP+"/site.json").slug')
-          SERVER=$(node -p 'const u=require(process.env.RUNNER_TEMP+"/site.json").registry_server; u || "acrmilfcationweu.azurecr.io"')
+          # De registry komt altijd van de API, zodat een wissel van registry
+          # aan de kant van Dorelli hier niets vraagt.
+          SERVER=$(node -p 'require(process.env.RUNNER_TEMP+"/site.json").registry_server || ""')
+          if [ -z "$SERVER" ]; then
+            echo "::error::De API noemt geen registry voor deze site. Alleen een site op het App- of Verbruiksplan krijgt er een; zet plan: app, of kijk welk plan je site heeft."
+            exit 1
+          fi
           REPO="$SERVER/$SLUGNU"
         fi
 
@@ -444,8 +457,15 @@ runs:
         if [ "$CODE" != "200" ] && [ "$CODE" != "201" ]; then
           BERICHT=$(node -e 'try{const j=require(process.env.RUNNER_TEMP+"/res.json");console.log((j.error||"")+": "+(j.message||""))}catch(e){console.log("onbekende fout")}')
           echo "::error::Publiceren mislukt (HTTP $CODE) — $BERICHT"
-          if [ "$MET_OIDC" = "1" ]; then
+          # De hint over de binding alleen bij de 401 die een id-token krijgt dat niet
+          # op de site past (lib/deploy-toegang.ts, geenToegang); niet bij een storing.
+          if [ "$MET_OIDC" = "1" ] && [ "$CODE" = "401" ]; then
             echo "::error::Deze run publiceert met een id-token. Dat werkt alleen op een site die aan deze repository gebonden is: publiceer één keer met het deploy-token én 'permissions: id-token: write', dan zet het platform de binding."
+          elif [ "$CODE" = "000" ] || [ "${CODE:0:1}" = "5" ]; then
+            # Een storing van het platform (geen antwoord, 5xx, of 524 van Cloudflare
+            # als de aanvraag langer dan 100 seconden liep), geen weigering van de site.
+            # Geen automatische herhaling: bij een 524 kan de publicatie nog lopen.
+            echo "::error::Het platform was even niet bereikbaar (HTTP $CODE); dit is geen weigering van deze site of van het token. Draai de run over een paar minuten opnieuw. Bij HTTP 524 kan de publicatie toch zijn doorgegaan: kijk eerst of de site al bijgewerkt is."
           fi
           exit 1
         fi
