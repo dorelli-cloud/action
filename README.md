@@ -80,3 +80,15 @@ GitHub loopt. Geen PHP, geen Python. Prijzen en grenzen staan op
 
 De bron van deze Action is `.github/actions/dorelli-deploy/` in het platform
 van Dorelli Cloud; deze repository is de spiegel die `uses:` ophaalt.
+
+## Secrets voor een App
+
+Geef de stap een blok `secrets`, één `NAAM=waarde` per regel, met de waarde uit
+je repository secrets (`API_KEY=${{ secrets.API_KEY }}`). De Action maskeert elke
+waarde in de log en stuurt ze mee met de PUT; het platform zet ze alleen op de
+secrets van de container (`lib/app-secrets.ts`). Vanaf de tweede publicatie;
+`PORT`, `DATABASE_URL`, `POSTGRES_URL`, `REDIS_URL`,
+`STORAGE_CONNECTION_STRING` (ook met een achtervoegsel) en `DORELLI_*` zijn van
+het platform. Hooguit 20 per app; alleen op een Azure-plek. Gebruik alleen
+waarden uit `secrets.*`: een waarde uit `vars` of een output staat al in de
+log voordat de Action hem maskeert. Een waarde van meerdere regels kan niet.

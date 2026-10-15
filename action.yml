@@ -60,6 +60,10 @@ inputs:
   registry-password:
     description: "App: wachtwoord van je registry-token. Repository secret."
     required: false
+  secrets:
+    description: "App: secrets voor je container, één NAAM=waarde per regel, met de waarde uit je repository secrets (de expressie secrets.API_KEY in je workflow). Ze gaan alleen naar de secrets van je container en komen als env-var binnen. Vanaf de tweede publicatie, hooguit 20 per app, één regel per waarde; PORT, DATABASE_URL, POSTGRES_URL, REDIS_URL, STORAGE_CONNECTION_STRING en DORELLI_* zet het platform zelf."
+    required: false
+    default: ""
   port:
     description: "App: poort waarop je app luistert (standaard 3000). Wij zetten ook de env-var PORT."
     required: false
@@ -402,8 +406,11 @@ runs:
         GEBONDEN_APP: ${{ steps.app.outputs.gebonden }}
         REG_USER: ${{ steps.app.outputs.reg_user }}
         API: ${{ inputs.api }}
+        APP_SECRETS: ${{ inputs.secrets }}
       run: |
         set -euo pipefail
+        # De body kan secrets bevatten: weg aan het eind van deze stap, zodat een latere stap hem niet leest.
+        trap 'rm -f "$RUNNER_TEMP/body.json"' EXIT
         source "$RUNNER_TEMP/id-token.sh"
         haal_id_token
         ID_TOKEN=$(cat "$RUNNER_TEMP/id-token.txt")
@@ -420,12 +427,43 @@ runs:
             fs.writeFileSync(p, JSON.stringify(body));
           '
         }
+        # Secrets voor een App (input secrets): één NAAM=waarde per regel, elke
+        # waarde gemaskeerd in de log voordat hij in de body komt. De API
+        # controleert de namen; hier alleen het splitsen.
+        met_secrets() {
+          node -e '
+            const fs = require("fs");
+            const regels = (process.env.APP_SECRETS || "").split(/\r?\n/).map((r) => r.trim()).filter((r) => r && !r.startsWith("#"));
+            if (!regels.length) process.exit(0);
+            const secrets = {};
+            for (const [nr, r] of regels.entries()) {
+              const i = r.indexOf("=");
+              // Nooit de regel of de naam herhalen: bij een fout kan daar een stuk van een waarde in staan.
+              if (i < 1) { console.log("::error::Secret " + (nr + 1) + " heeft geen NAAM=waarde"); process.exit(1); }
+              if (!/^[A-Z](?:[A-Z0-9_]{0,62}[A-Z0-9])?$/.test(r.slice(0, i).trim())) { console.log("::error::Secret " + (nr + 1) + " heeft geen geldige naam: hoofdletters, cijfers en _, beginnend met een letter en eindigend op een letter of cijfer"); process.exit(1); }
+              // Spaties rond = en aan de randen van de waarde zijn bijna altijd per ongeluk.
+              const waarde = r.slice(i + 1).trim();
+              if (waarde) console.log("::add-mask::" + waarde);
+              secrets[r.slice(0, i).trim()] = waarde;
+            }
+            const p = process.env.RUNNER_TEMP + "/body.json";
+            const body = JSON.parse(fs.readFileSync(p, "utf8"));
+            body.secrets = secrets;
+            fs.writeFileSync(p, JSON.stringify(body));
+            console.log("Secrets voor de container: " + Object.keys(secrets).join(", "));
+          '
+        }
         MET_OIDC=0
         # Eén aanroep, en bij een 503 na een minuut dezelfde nog eens.
         publiceer() {
           CODE=$(curl -sS "$@" -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
           if [ "$CODE" = "503" ]; then
             nog_eens_na_503
+            CODE=$(curl -sS "$@" -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
+          elif [ "$CODE" = "409" ] && grep -q '"conflict"' "$RUNNER_TEMP/res.json"; then
+            # De container verwerkt nog een vorige versie (een snelle tweede push).
+            echo "De container verwerkt nog een vorige wijziging; over een minuut nog één keer."
+            sleep 60
             CODE=$(curl -sS "$@" -o "$RUNNER_TEMP/res.json" -w "%{http_code}")
           fi
         }
@@ -441,6 +479,7 @@ runs:
             echo "::error::site-id opgegeven maar geen deploy-token en geen id-token. Zet het token in de repository secrets, of geef de job 'permissions: id-token: write' (de site moet dan aan deze repository gebonden zijn)."
             exit 1
           fi
+          if [ "$PLAN" = app ]; then met_secrets; fi
           echo "Site bijwerken (id $SITE_ID)…"
           publiceer -X PUT "$API/api/deploy/$SITE_ID" \
             -H "content-type: application/json" \
@@ -448,6 +487,9 @@ runs:
             --data @"$RUNNER_TEMP/body.json"
         else
           if [ -n "$ID_TOKEN" ]; then met_binding; fi
+          if [ -n "$(printf '%s' "$APP_SECRETS" | tr -d '[:space:]')" ]; then
+            echo "::warning::secrets gaan mee vanaf de tweede publicatie, als de container er staat; deze eerste publicatie zet ze niet."
+          fi
           echo "Nieuwe site publiceren…"
           publiceer -X POST "$API/api/deploy" \
             -H "content-type: application/json" \
