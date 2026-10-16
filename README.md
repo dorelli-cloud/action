@@ -10,7 +10,7 @@ permissions:
   id-token: write                  # de run bewijst zelf uit welke repository hij komt
 
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
   - uses: dorelli-cloud/action@v1
     with:
       directory: dist
@@ -51,7 +51,14 @@ het nieuwe token en `bind-github: true` bindt opnieuw.
   SvelteKit) wordt op de runner als container gebouwd, naar je eigen
   repository in onze registry gepusht en gestart met een eigen database.
   De registry-gegevens uit de eerste publicatie blijven nodig als secrets:
-  die zijn voor `docker push`, niet voor onze API.
+  die zijn voor `docker push`, niet voor onze API. In een privé repository
+  staan ze na de eerste publicatie één dag in het artefact `dorelli-secrets`
+  van de run. In een openbare repository zet de Action geen artefact en geen
+  token in de samenvatting, want die zijn daar voor iedereen te zien: maak
+  het registry-wachtwoord dan in je portaal, tabblad Agents. Had de eerste
+  run daar geen `id-token: write`, dan is de site niet gebonden en is een
+  deploy-token nodig: maak het ook in je portaal, en bind de site met één run
+  zoals hierboven, met het token en `bind-github: true`.
 - `plan: auto` kijkt naar `package.json`; zet `plan: website` of `plan: app`
   om dat te overrulen.
 

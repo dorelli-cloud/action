@@ -223,6 +223,7 @@ runs:
         REG_PASS: ${{ inputs.registry-password }}
         PORT: ${{ inputs.port }}
         API: ${{ inputs.api }}
+        PRIVE: ${{ github.event.repository.private }}
       run: |
         set -euo pipefail
         source "$RUNNER_TEMP/id-token.sh"
@@ -361,8 +362,14 @@ runs:
         # First publication: the deploy token and the registry password exist
         # only in this run (the mail carries the management link, not these).
         # They go into a file that the step below uploads as an artifact of
-        # the run, for the owner to put into the repository secrets.
-        if grep -q '"deploy_token"' "$RUNNER_TEMP/reserve-res.json" 2>/dev/null; then
+        # the run, for the owner to put into the repository secrets. Only in a
+        # private repository: in a public one anyone with an account may
+        # download an artifact, and with the deploy token put their own content
+        # on this site. A run that does not say private counts as public; the
+        # summary then sends the owner to the portal (AUTONOMIE-INVOERING.md §263).
+        if grep -q '"deploy_token"' "$RUNNER_TEMP/reserve-res.json" 2>/dev/null && [ "${PRIVE:-}" != "true" ]; then
+          echo "openbaar=1" >> "$GITHUB_OUTPUT"
+        elif grep -q '"deploy_token"' "$RUNNER_TEMP/reserve-res.json" 2>/dev/null; then
           mkdir -p "$RUNNER_TEMP/eerste-publicatie"
           node -e '
             const fs = require("fs");
@@ -387,7 +394,7 @@ runs:
 
     - name: Sleutels van de eerste publicatie als artefact
       if: steps.app.outputs.secrets_dir != ''
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: dorelli-secrets
         path: ${{ steps.app.outputs.secrets_dir }}
@@ -405,6 +412,7 @@ runs:
         NIEUW_APP: ${{ steps.app.outputs.nieuw }}
         GEBONDEN_APP: ${{ steps.app.outputs.gebonden }}
         REG_USER: ${{ steps.app.outputs.reg_user }}
+        PRIVE: ${{ github.event.repository.private }}
         API: ${{ inputs.api }}
         APP_SECRETS: ${{ inputs.secrets }}
       run: |
@@ -521,19 +529,33 @@ runs:
           let sum = "### " + (plan === "app" ? "App wordt gestart" : "Site staat online") + "\n\n" + j.url + "\n\n";
           if (plan === "app") sum += "De container start binnen een paar minuten; de eerste keer duurt langer. Status en logs: de beheerlink in je mail.\n\n";
           if (process.env.MET_OIDC === "1") sum += "Gepubliceerd met de identiteit van deze run (id-token van GitHub Actions), zonder deploy-token.\n\n";
+          // Een openbare repository, of een run die het niet zegt: de samenvatting
+          // en een artefact zijn daar voor iedereen te zien, dus geen token en
+          // geen wachtwoord hier; de eigenaar haalt ze in zijn portaal.
+          const openbaar = process.env.PRIVE !== "true";
+          const portaal = "maak er een in je portaal, tabblad Agents (de beheerlink staat in je mail)";
+          // Binden kan alleen in een run met het deploy-token én het id-token
+          // (bind-github: true): een site zonder binding aanvaardt geen id-token
+          // (lib/deploy-toegang.ts), en een nieuw token in het portaal haalt de
+          // binding weg (lib/deploy-token.ts). AUTONOMIE-INVOERING.md §263.2.
+          const binden = "geef de job `permissions: id-token: write` en zet één run `bind-github: true` in de stap, naast het token: die run bindt de site aan deze repository";
           if (j.deploy_token || process.env.NIEUW_APP === "1") {
             sum += "Eerste publicatie. Zet deze waarden als repository secrets, dan werkt de volgende push dezelfde site bij:\n\n"
                  + "- `DORELLI_SITE_ID`: `" + (j.site_id || process.env.SITE_ID) + "`" + (gebonden ? " (geen secret; mag ook als gewone input)" : "") + "\n";
             if (gebonden) {
               sum += "- `DORELLI_DEPLOY_TOKEN`: niet nodig. Deze site is gebonden aan de repository `" + gebonden + "`; met `permissions: id-token: write` in je job publiceert elke volgende run met zijn eigen identiteit."
-                   + (plan === "app" ? " Het token staat voor de zekerheid in het artefact `dorelli-secrets` van deze run (één dag bewaard)." : " Het token uit deze run: `" + j.deploy_token + "` (alleen deze keer zichtbaar), voor als je het ooit buiten GitHub nodig hebt.") + "\n";
+                   + (openbaar ? " Nodig je het token ooit buiten GitHub, " + portaal + ". Een nieuw token heft de binding op: geef het de stap dan mee als input `deploy-token` en zet één run `bind-github: true`, dan is de site weer gebonden."
+                     : plan === "app" ? " Het token staat voor de zekerheid in het artefact `dorelli-secrets` van deze run (één dag bewaard)." : " Het token uit deze run: `" + j.deploy_token + "` (alleen deze keer zichtbaar), voor als je het ooit buiten GitHub nodig hebt.") + "\n";
+            } else if (openbaar) {
+              sum += "- `DORELLI_DEPLOY_TOKEN`: nodig, want deze site is niet aan een repository gebonden. Het staat niet in deze run, want deze repository is openbaar: " + portaal + ", zet het als secret en geef het de stap mee als input `deploy-token`.\n"
+                   + "  Liever geen secret? Gebruik het token één run: " + binden + ". Daarna kan het secret weg.\n";
             } else {
               sum += "- `DORELLI_DEPLOY_TOKEN`: " + (plan === "app" ? "staat in het artefact `dorelli-secrets` van deze run (één dag bewaard); zet het als secret en verwijder het artefact" : "`" + j.deploy_token + "` (alleen deze keer zichtbaar)") + "\n"
-                   + "  Liever geen secret? Geef de job `permissions: id-token: write`: de volgende run met het token bindt de site aan deze repository, en daarna is het token niet meer nodig.\n";
+                   + "  Liever geen secret? Geef de job `permissions: id-token: write` en zet één run `bind-github: true` in de stap, naast het token: die run bindt de site aan deze repository, en daarna is het token niet meer nodig.\n";
             }
             if (plan === "app") {
               sum += "- `DORELLI_REGISTRY_USER`: `" + process.env.REG_USER + "`\n"
-                   + "- `DORELLI_REGISTRY_PASSWORD`: staat in hetzelfde artefact\n";
+                   + "- `DORELLI_REGISTRY_PASSWORD`: " + (openbaar ? "staat niet in deze run, want deze repository is openbaar; maak een nieuw registry-wachtwoord in je portaal, tabblad Agents, en zet het als secret" : "staat in hetzelfde artefact") + "\n";
             }
             sum += "\n";
           } else if (process.env.HEEFT_ID_TOKEN === "1" && process.env.MET_OIDC !== "1" && process.env.GEVRAAGD === "true") {
