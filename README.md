@@ -51,7 +51,8 @@ again.
 - **website**: a folder with `index.html` is zipped and uploaded.
 - **app**: a Node app (Next, Express, Fastify, Hono, Koa, Nuxt, Remix,
   SvelteKit) is built as a container on the runner, pushed to your own
-  repository in our registry and started with a database of its own.
+  repository in our registry and started, with a database of its own when
+  it uses one (see the input `database`).
   The registry details from the first publication stay needed as secrets:
   they are for `docker push`, not for our API. In a private repository they
   are in the artifact `dorelli-secrets` of the run for one day after the first
@@ -83,6 +84,7 @@ on [dorelli.cloud/deploy](https://dorelli.cloud/deploy).
 | `registry-user`, `registry-password` | app: the registry access from the first publication, as secrets |
 | `port` | app: the port your app listens on (default 3000) |
 | `location` | app, first publication: the city where it runs, a code from [/api/locations](https://dorelli.cloud/api/locations) such as `aws:ap-northeast-1`; a place we are not in yet we set up for you, with a database there, which takes a little longer. Empty: Dorelli chooses, in the EU |
+| `database` | app, first publication: `auto` (default) gives your app a database when your repository uses a database library such as pg, Prisma, Drizzle or Knex, or reads `DATABASE_URL`, and also when in doubt; `true` always, `false` never. Without one you can add a database later on the page of your app in the portal |
 | `secrets` | app: secrets for your container, one `NAME=value` per line; see below |
 | `api` | API address; only change it to run against a test environment |
 

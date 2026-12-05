@@ -13,7 +13,8 @@ branding:
 #   website  — een map met index.html wordt gezipt en geüpload (statisch).
 #   app      — een Node-app wordt als container-image gebouwd op deze runner,
 #              naar je eigen repository in onze registry gepusht en als app
-#              gestart met een eigen database. Detectie: package.json met een
+#              gestart, met een eigen database als de app er een gebruikt
+#              (input database, database.cjs). Detectie: package.json met een
 #              server-framework (next, express, fastify, hono, koa, nuxt, remix,
 #              sveltekit). Zet 'plan' om de detectie te overrulen.
 #
@@ -72,6 +73,10 @@ inputs:
     description: "App, first publication: the city where your app runs, as a code from https://dorelli.cloud/api/locations, for example 'aws:ap-northeast-1'. A place we are not in yet we set up for you, with a database there; that takes a little longer, and the app runs in Europe until then. Empty: Dorelli chooses, in the EU."
     required: false
     default: ""
+  database:
+    description: "App, first publication: whether your app gets a database. 'auto' gives it one when your repository uses a database library (such as pg, Prisma, Drizzle or Knex) or reads DATABASE_URL; 'true' always, 'false' never. Without a database you can add one later in the portal."
+    required: false
+    default: "auto"
   api:
     description: "API address; only change it to run against a test environment."
     required: false
@@ -227,6 +232,8 @@ runs:
         REG_PASS: ${{ inputs.registry-password }}
         PORT: ${{ inputs.port }}
         LOCATION: ${{ inputs.location }}
+        DATABASE: ${{ inputs.database }}
+        ACTIE: ${{ github.action_path }}
         API: ${{ inputs.api }}
         PRIVE: ${{ github.event.repository.private }}
       run: |
@@ -242,15 +249,27 @@ runs:
         # image komt daarna met een PUT. Het token komt maar één keer terug —
         # de samenvatting zegt welke secrets je moet zetten. Met een id-token
         # erbij bindt het platform de site meteen aan deze repository.
+        # De input database telt alleen bij de eerste publicatie (aanvalsronde F4).
+        if [ -n "$SITE_ID" ] && [ -n "$DATABASE" ] && [ "$DATABASE" != "auto" ]; then
+          echo "::warning::The input database only counts on the first publication. To add a database to an existing app, use the page of your app in the portal."
+        fi
         if [ -z "$SITE_ID" ]; then
           if [ -z "$EMAIL" ]; then
             echo "::error::The first publication needs an email address (input 'email')."
             exit 1
           fi
+          # Of de app een database vraagt (besluit 0036); bij twijfel ja.
+          if ! MET_DB=$(node "$ACTIE/database.cjs" "$DATABASE" "$DIR" "${GITHUB_WORKSPACE:-}"); then
+            echo "::error::The input database takes auto, true or false."
+            exit 1
+          fi
+          if [ "$MET_DB" = "false" ]; then
+            echo "::notice::Your app gets no database: we found no database library or DATABASE_URL in your repository. Does it use one after all? Add it on the page of your app in the portal."
+          fi
           haal_id_token
-          ID_TOKEN=$(cat "$RUNNER_TEMP/id-token.txt") node -e '
+          MET_DB="$MET_DB" ID_TOKEN=$(cat "$RUNNER_TEMP/id-token.txt") node -e '
             const fs = require("fs");
-            const body = { plan: "app", email: process.env.EMAIL, source: "action", port: Number(process.env.PORT) };
+            const body = { plan: "app", email: process.env.EMAIL, source: "action", port: Number(process.env.PORT), database: process.env.MET_DB !== "false" };
             if (process.env.SLUG) body.slug = process.env.SLUG;
             if (process.env.LOCATION) body.location = process.env.LOCATION;
             if (process.env.ID_TOKEN) body.github_token = process.env.ID_TOKEN;
