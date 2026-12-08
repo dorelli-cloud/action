@@ -263,8 +263,14 @@ runs:
             echo "::error::The input database takes auto, true or false."
             exit 1
           fi
+          # Zelf false gekozen of niets gevonden: de melding zegt welke van de twee
+          # (dezelfde schrijfwijze als database.cjs, dus ook " False").
           if [ "$MET_DB" = "false" ]; then
-            echo "::notice::Your app gets no database: we found no database library or DATABASE_URL in your repository. Does it use one after all? Add it on the page of your app in the portal."
+            if [ "$(printf '%s' "$DATABASE" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" = "false" ]; then
+              echo "::notice::Your app gets no database, because you set database to false. Need one later? Add it on the page of your app in the portal."
+            else
+              echo "::notice::Your app gets no database: we found no database library or DATABASE_URL in your repository. Does it use one after all? Add it on the page of your app in the portal."
+            fi
           fi
           haal_id_token
           MET_DB="$MET_DB" ID_TOKEN=$(cat "$RUNNER_TEMP/id-token.txt") node -e '
