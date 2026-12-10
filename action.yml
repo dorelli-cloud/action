@@ -361,7 +361,7 @@ runs:
         FROM node:22-alpine AS build
         WORKDIR /app
         COPY package*.json ./
-        RUN npm ci
+        RUN if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
         COPY . .
         RUN npm run build --if-present
         FROM node:22-alpine
@@ -373,7 +373,7 @@ runs:
         CMD ["npm", "start"]
         DOCKER
           sed -i 's/^        //' "$DIR/Dockerfile"
-          echo "No Dockerfile found; using the standard Node Dockerfile (npm ci, npm run build, npm start)."
+          echo "No Dockerfile found; using the standard Node Dockerfile (npm ci, or npm install without a package-lock.json, then npm run build and npm start)."
         fi
 
         # Exported: the node script below reads it from the environment. Without
