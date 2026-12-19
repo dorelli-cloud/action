@@ -1,5 +1,5 @@
 name: "Dorelli Deploy"
-description: "Put a static site or a Node app online on Dorelli Cloud (dorelli.cloud)."
+description: "Put a static site or a Node app online with DIR Hosting, on Dorelli Cloud (dorelli.cloud)."
 author: "Dorelli Cloud"
 branding:
   icon: "upload-cloud"
@@ -78,7 +78,7 @@ inputs:
     required: false
     default: "auto"
   api:
-    description: "API address; only change it to run against a test environment."
+    description: "API address. 'https://dirhosting.nl' for a site on DIR Hosting: it runs on Azure in the EU, and location is refused there. Otherwise only change it to run against a test environment."
     required: false
     default: "https://dorelli.cloud"
 
