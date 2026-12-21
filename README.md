@@ -86,7 +86,7 @@ on [dorelli.cloud/deploy](https://dorelli.cloud/deploy).
 | `location` | app, first publication: the city where it runs, a code from [/api/locations](https://dorelli.cloud/api/locations) such as `aws:ap-northeast-1`; a place we are not in yet we set up for you, with a database there, which takes a little longer. Empty: Dorelli chooses, in the EU |
 | `database` | app, first publication: `auto` (default) gives your app a database when your repository uses a database library such as pg, Prisma, Drizzle or Knex, or reads `DATABASE_URL`, and also when in doubt; `true` always, `false` never. Without one you can add a database later on the page of your app in the portal |
 | `secrets` | app: secrets for your container, one `NAME=value` per line; see below |
-| `api` | API address. `https://dirhosting.nl` for a site on DIR Hosting: it runs on Azure in the EU, and `location` is refused there (`choice_not_on_dir_hosting`). Otherwise only change it to run against a test environment |
+| `api` | API address. `https://dirhosting.nl` for a site on DIR Hosting: it runs in the EU, and `location` is refused there (`choice_not_on_dir_hosting`). Otherwise only change it to run against a test environment |
 
 ## Outputs
 

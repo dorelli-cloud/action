@@ -78,7 +78,7 @@ inputs:
     required: false
     default: "auto"
   api:
-    description: "API address. 'https://dirhosting.nl' for a site on DIR Hosting: it runs on Azure in the EU, and location is refused there. Otherwise only change it to run against a test environment."
+    description: "API address. 'https://dirhosting.nl' for a site on DIR Hosting: it runs in the EU, and location is refused there. Otherwise only change it to run against a test environment."
     required: false
     default: "https://dorelli.cloud"
 
