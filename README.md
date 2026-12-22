@@ -2,7 +2,7 @@
 
 Put a static site or a Node app online with [DIR Hosting](https://dirhosting.nl),
 which runs on [Dorelli Cloud](https://dorelli.cloud), from GitHub Actions. One step in your workflow; within a minute the site is on
-`<name>.dorelli.cloud`, in the Netherlands.
+`<name>.dorelli.cloud`, in the EU.
 
 ```yaml
 permissions:
@@ -13,6 +13,7 @@ steps:
   - uses: actions/checkout@v7
   - uses: dorelli-cloud/action@v1
     with:
+      api: https://dirhosting.nl   # DIR Hosting; without it the site goes to Dorelli Cloud itself
       directory: dist
       email: you@example.com       # only for the first publication
       site-id: ${{ vars.DORELLI_SITE_ID }}   # after that; not a secret
