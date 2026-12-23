@@ -21,6 +21,10 @@ steps:
 
 All messages, errors and the run summary are in English.
 
+`@v1` always runs the latest release. Every release also has its own tag, starting
+at `v1.0.0`, and that tag never moves. Use one, such as
+`dorelli-cloud/action@v1.0.0`, if you want to decide yourself when to update.
+
 ## Without a deploy token
 
 With `permissions: id-token: write` the Action asks GitHub Actions for an id
